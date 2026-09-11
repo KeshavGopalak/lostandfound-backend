@@ -16,7 +16,7 @@ app.use(cors({
 	allowedHeaders: ['Content-Type', 'Authorization'],
 	credentials: true,
 }));
-app.use(express.json({ limit: '20mb' }));
+app.use(express.json({ limit: '20mb' })); 
 app.use(express.urlencoded({ limit: '20mb', extended: true }));
 
 app.get('/health', (req, res) => {

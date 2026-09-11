@@ -25,6 +25,10 @@ const ClaimSchema = new mongoose.Schema({
         type: String,
         enum: ["Pending", "Approved", "Rejected"],
         default: "Pending",
+    },
+    adminNotes: {
+        type: String,
+        default: "",
     }
 }, { timestamps: true });
 const ClaimModel = mongoose.model("Claim", ClaimSchema);
