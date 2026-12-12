@@ -48,6 +48,11 @@ const ReportSchema = new mongoose.Schema({
     approved: {
         type: Boolean,
         default: false,
+    },
+    reviewStatus: {
+        type: String,
+        enum: ["Pending", "Approved", "Rejected"],
+        default: "Pending",
     }
 
 }, { timestamps: true });

@@ -16,6 +16,11 @@ const ClaimSchema = new mongoose.Schema({
         required: true,
         trim: true,
     },
+    claimantUserId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "SignUp",
+        required: false,
+    },
     claimMessage: {
         type: String,
         required: true,

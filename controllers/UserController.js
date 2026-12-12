@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import ReportModel from '../models/ReportModel.js';
 import AdminModel from '../models/AdminModel.js';
 import ClaimModel from '../models/ClaimModel.js';
+import { getJwtSecret } from '../config/jwtSecret.js';
 // Controller function to handle user registration
 export const registerUser = async (req, res) => {
     try {
@@ -18,35 +19,21 @@ export const registerUser = async (req, res) => {
 
 export const getCurrentUser = async (req, res) => {
     try {
-        const authHeader = req.headers.authorization || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        if (!token) {
-            return res.status(401).json({ message: "Authentication required" });
-        }
-
-        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'defaultsecret');
-        const user = await SignUpModel.findById(decoded.userId).select('-password');
+        const user = await SignUpModel.findById(req.auth.userId).select('-password');
         if (!user) {
             return res.status(404).json({ message: "User not found" });
         }
 
         res.status(200).json({ user: user.toObject() });
     } catch (error) {
-        res.status(401).json({ message: "Invalid or expired token" });
+        res.status(500).json({ error: error.message });
     }
 };
 
 export const updateProfile = async (req, res) => {
     try {
-        const authHeader = req.headers.authorization || "";
-        const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
-        if (!token) {
-            return res.status(401).json({ message: "Authentication required" });
-        }
-
-        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'defaultsecret');
         const { username, email, phone, bio, major, avatar } = req.body;
-        const user = await SignUpModel.findById(decoded.userId);
+        const user = await SignUpModel.findById(req.auth.userId);
         if (!user) {
             return res.status(404).json({ message: "User not found" });
         }
@@ -68,6 +55,10 @@ export const updateProfile = async (req, res) => {
 
 export const loginUser = async (req, res) => {
     try {
+        const secret = getJwtSecret();
+        if (!secret) {
+            return res.status(503).json({ message: "Authentication is not configured" });
+        }
         const { email, password } = req.body;
         const user = await SignUpModel.findOne({ email, password });
         if (!user) {
@@ -75,7 +66,7 @@ export const loginUser = async (req, res) => {
         }
         const token = jwt.sign(
             { userId: user._id, username: user.username, email: user.email },
-            process.env.JWT_SECRET || 'defaultsecret',
+            secret,
             { expiresIn: '1h' }
         );
         const publicUser = user.toObject();
@@ -105,7 +96,7 @@ export const reportItem = async (req, res) => {
 export const getReports = async (req, res) => {
     try {
         const reports = await ReportModel.find(
-            {},
+            { approved: true },
             {
                 ItemName: 1,
                 category: 1,
@@ -140,8 +131,46 @@ export const getReportById = async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 };
+export const getAdminReports = async (req, res) => {
+    try {
+        const reports = await ReportModel.find({})
+            .sort({ createdAt: -1 })
+            .limit(500)
+            .lean();
+        res.status(200).json(reports);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+};
+
+export const reviewReport = async (req, res) => {
+    try {
+        const { reportId } = req.params;
+        const { status } = req.body;
+        if (!['Approved', 'Rejected'].includes(status)) {
+            return res.status(400).json({ message: "Status must be Approved or Rejected" });
+        }
+
+        const report = await ReportModel.findById(reportId);
+        if (!report) {
+            return res.status(404).json({ message: "Report not found" });
+        }
+
+        report.reviewStatus = status;
+        report.approved = status === 'Approved';
+        await report.save();
+        res.status(200).json({ message: `Report ${status.toLowerCase()}`, report });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+};
+
 export const AdminLogin = async (req, res) => {
     try {
+        const secret = getJwtSecret();
+        if (!secret) {
+            return res.status(503).json({ message: "Authentication is not configured" });
+        }
         const { email, password } = req.body;
         const admin = await AdminModel.findOne({ email, password });
         if (!admin) {
@@ -149,7 +178,7 @@ export const AdminLogin = async (req, res) => {
         }
         const token = jwt.sign(
             { adminId: admin._id, username: admin.username, isAdmin: true },
-            process.env.JWT_SECRET || 'defaultsecret',
+            secret,
             { expiresIn: '1h' }
         );
         res.status(200).json({ message: "Admin login successful", token });
@@ -177,6 +206,7 @@ export const approveReport = async (req, res) => {
         }   
         const wasApproved = Boolean(report.approved);
         report.approved = !wasApproved;
+        report.reviewStatus = report.approved ? 'Approved' : 'Pending';
         await report.save();
         res.status(200).json({ message: wasApproved ? "Report unapproved successfully" : "Report approved successfully", report });
     }   
@@ -187,7 +217,13 @@ export const approveReport = async (req, res) => {
 export const ClaimItem = async (req, res) => {
     try {
         const { reportId, claimantName, claimantEmail, claimMessage } = req.body;
-        const newClaim = new ClaimModel({ reportId, claimantName, claimantEmail, claimMessage });
+        const newClaim = new ClaimModel({
+            reportId,
+            claimantName,
+            claimantEmail,
+            claimMessage,
+            claimantUserId: req.auth?.userId,
+        });
         await newClaim.save();
         res.status(201).json({ message: "Claim submitted successfully" });
     }
@@ -204,24 +240,91 @@ export const getClaims = async (req, res) => {
     }
 };
 
+export const getMyClaims = async (req, res) => {
+    try {
+        const user = await SignUpModel.findById(req.auth.userId).select('email username').lean();
+        if (!user) {
+            return res.status(404).json({ message: "User not found" });
+        }
+
+        const filters = [{ claimantUserId: user._id }];
+        if (user.email) {
+            const escapedEmail = user.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            filters.push({ claimantEmail: new RegExp(`^${escapedEmail}$`, 'i') });
+        }
+        const claims = await ClaimModel.find({ $or: filters })
+            .populate('reportId', 'ItemName category location dateFound photo approved')
+            .sort({ createdAt: -1 });
+        res.status(200).json(claims);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+};
+
 export const getAdminSummary = async (req, res) => {
     try {
-        const [totalReports, totalClaims, pendingClaims, recentReports] = await Promise.all([
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const [
+            totalReports,
+            totalClaims,
+            pendingClaims,
+            approvedClaims,
+            rejectedClaims,
+            pendingReports,
+            approvedReports,
+            rejectedReports,
+            totalUsers,
+            newUsersLast30Days,
+            recentReports,
+            recentUsers,
+            usersByMajor,
+        ] = await Promise.all([
             ReportModel.countDocuments({}),
             ClaimModel.countDocuments({}),
             ClaimModel.countDocuments({ status: 'Pending' }),
+            ClaimModel.countDocuments({ status: 'Approved' }),
+            ClaimModel.countDocuments({ status: 'Rejected' }),
+            ReportModel.countDocuments({
+                $or: [
+                    { reviewStatus: 'Pending' },
+                    { reviewStatus: { $exists: false }, approved: false },
+                ],
+            }),
+            ReportModel.countDocuments({ approved: true }),
+            ReportModel.countDocuments({ reviewStatus: 'Rejected' }),
+            SignUpModel.countDocuments({}),
+            SignUpModel.countDocuments({ createdAt: { $gte: thirtyDaysAgo } }),
             ReportModel.find({})
                 .sort({ createdAt: -1 })
                 .limit(5)
                 .select('ItemName location dateFound nameOfFinder createdAt approved')
-                .lean()
+                .lean(),
+            SignUpModel.find({})
+                .sort({ createdAt: -1 })
+                .limit(5)
+                .select('username email major createdAt')
+                .lean(),
+            SignUpModel.aggregate([
+                { $group: { _id: '$major', count: { $sum: 1 } } },
+                { $sort: { count: -1, _id: 1 } },
+                { $limit: 5 },
+            ]),
         ]);
 
         res.status(200).json({
             totalReports,
             totalClaims,
             pendingClaims,
+            approvedClaims,
+            rejectedClaims,
+            pendingReports,
+            approvedReports,
+            rejectedReports,
+            totalUsers,
+            newUsersLast30Days,
             recentReports,
+            recentUsers,
+            usersByMajor,
         });
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -232,6 +335,9 @@ export const updateClaim = async (req, res) => {
     try {
         const { claimId } = req.params;
         const { claimantName, claimantEmail, claimMessage, status, adminNotes } = req.body;
+        if (status !== undefined && !['Pending', 'Approved', 'Rejected'].includes(status)) {
+            return res.status(400).json({ message: "Invalid claim status" });
+        }
         const claim = await ClaimModel.findById(claimId);
         if (!claim) {
             return res.status(404).json({ message: "Claim not found" });
@@ -275,7 +381,7 @@ export const getUserById = async (req, res) => {
 export const updateUser = async (req, res) => {
     try {
         const { id } = req.params;
-        const { username, email, password, phone, bio, major, avatar } = req.body;
+        const { username, email, phone, bio, major, avatar } = req.body;
         const user = await SignUpModel.findById(id);
         if (!user) {
             return res.status(404).json({ message: "User not found" });
@@ -283,7 +389,6 @@ export const updateUser = async (req, res) => {
 
         if (username !== undefined) user.username = username;
         if (email !== undefined) user.email = email;
-        if (password) user.password = password;
         if (phone !== undefined) user.phone = phone;
         if (bio !== undefined) user.bio = bio;
         if (major !== undefined) user.major = major;
@@ -317,11 +422,9 @@ const appreveClaim = async (req, res) => {
         if (!claim) {
             return res.status(404).json({ message: "Claim not found" });
         }
-        // Toggle the claim status using the `status` field defined in the schema
-        const wasApproved = String(claim.status || "").toLowerCase() === "approved";
-        claim.status = wasApproved ? "Pending" : "Approved";
+        claim.status = "Approved";
         await claim.save();
-        res.status(200).json({ message: wasApproved ? "Claim unapproved successfully" : "Claim approved successfully", claim });
+        res.status(200).json({ message: "Claim approved successfully", claim });
     }
     catch (error) {
         res.status(500).json({ error: error.message });
@@ -351,11 +454,14 @@ export default {
     reportItem,
     getReports,
     getReportById,
+    getAdminReports,
+    reviewReport,
     AdminLogin,
     approveReport,
     adminRegister,
     ClaimItem,
     getClaims,
+    getMyClaims,
     getAdminSummary,
     updateClaim,
     getUsers,
